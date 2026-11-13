@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,15 +30,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.nxtcoder17.fsg.service.GestureAccessibilityService
+import me.nxtcoder17.fsg.service.GestureModeControl
 import me.nxtcoder17.fsg.ui.theme.FullScreenGesturesTheme
 
 class MainActivity : ComponentActivity() {
     private val isServiceRunning = mutableStateOf(false)
+    private val hasSecureSettingsPermission = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,6 +50,7 @@ class MainActivity : ComponentActivity() {
             FullScreenGesturesTheme {
                 FullScreenGesturesApp(
                     isServiceRunning = isServiceRunning.value,
+                    hasSecureSettingsPermission = hasSecureSettingsPermission.value,
                     onRequestEnableService = {
                         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                         startActivity(intent)
@@ -58,6 +63,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isServiceRunning.value = GestureAccessibilityService.isRunning
+        hasSecureSettingsPermission.value =
+            GestureModeControl.canWriteSecureSettings(this)
     }
 }
 
@@ -107,6 +114,7 @@ fun rememberIntPreferenceState(
 @Composable
 fun FullScreenGesturesApp(
     isServiceRunning: Boolean,
+    hasSecureSettingsPermission: Boolean,
     onRequestEnableService: () -> Unit
 ) {
     var leftEnabled by rememberPreferenceState("left_edge_enabled", true)
@@ -180,6 +188,15 @@ fun FullScreenGesturesApp(
                 textPrimary = textPrimary,
                 textSecondary = textSecondary,
                 onRequestEnableService = onRequestEnableService
+            )
+
+            // Quick Settings tile permission
+            PermissionBanner(
+                hasPermission = hasSecureSettingsPermission,
+                accentTeal = accentTeal,
+                accentRed = accentRed,
+                cardBackground = cardBackground,
+                textSecondary = textSecondary
             )
 
             // Preview & Edge Visualizer
@@ -363,6 +380,74 @@ fun StatusCard(
                     text = if (isServiceRunning) "Configure Accessibility" else "Enable in Settings",
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PermissionBanner(
+    hasPermission: Boolean,
+    accentTeal: Color,
+    accentRed: Color,
+    cardBackground: Color,
+    textSecondary: Color
+) {
+    val statusColor = if (hasPermission) accentTeal else accentRed
+    val packageName = LocalContext.current.packageName
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cardBackground.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(statusColor)
+                )
+                Text(
+                    text = if (hasPermission) {
+                        "WRITE_SECURE_SETTINGS granted"
+                    } else {
+                        "WRITE_SECURE_SETTINGS not granted"
+                    },
+                    fontSize = 12.sp,
+                    color = textSecondary,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            if (!hasPermission) {
+                Text(
+                    text = "Need to run this:",
+                    fontSize = 12.sp,
+                    color = textSecondary
+                )
+                SelectionContainer {
+                    Text(
+                        text = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = Color(0xFF58A6FF),
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Text(
+                    text = "Required for the Quick Settings tile to switch between gesture and 3-button mode.",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = textSecondary
                 )
             }
         }
@@ -731,8 +816,7 @@ fun EdgeControlItem(
                     thumbColor = accentColor
                 ),
                 modifier = Modifier.fillMaxWidth()
-            )
-        }
+            ) }
     }
 }
 

@@ -2,4 +2,10 @@
     <string name="app_name">Full Screen Gestures</string>
     <string name="accessibility_service_description">Provides full screen navigation gestures (Back, Home, and Recents) for custom launchers on HarmonyOS and Android devices.</string>
     <string name="accessibility_service_label">Full Screen Gestures Service</string>
+    <string name="quick_tile_label">Full Screen Gestures</string>
+    <string name="quick_tile_subtitle_on">Gestures ON</string>
+    <string name="quick_tile_subtitle_off">3-button nav</string>
+    <string name="quick_tile_permission_hint">Grant adb permission</string>
+    <string name="quick_tile_permission_toast">Grant WRITE_SECURE_SETTINGS to enable one-tap toggling:\nadb shell pm grant %1$s android.permission.WRITE_SECURE_SETTINGS</string>
+    <string name="quick_tile_write_failed">Could not update accessibility settings</string>
 </resources>

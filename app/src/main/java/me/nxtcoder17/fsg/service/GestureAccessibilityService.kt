@@ -7,15 +7,32 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import java.lang.ref.WeakReference
 
 class GestureAccessibilityService : AccessibilityService(), SharedPreferences.OnSharedPreferenceChangeListener {
 
     companion object {
+        private const val TAG = "GestureAccessibilityService"
+
         var isRunning = false
             private set
+
+        private var instanceRef: WeakReference<GestureAccessibilityService>? = null
+
+        /** Turns the service off using the platform API instead of editing secure settings. */
+        fun requestDisable(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return try {
+                service.disableSelf()
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     private var windowManager: WindowManager? = null
@@ -25,10 +42,14 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
 
     private lateinit var prefs: SharedPreferences
     private var overlaysAdded = false
+    private var destroyed = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        Log.d(TAG, "onServiceConnected")
         isRunning = true
+        destroyed = false
+        instanceRef = WeakReference(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = getSharedPreferences("fsg_settings", Context.MODE_PRIVATE)
         prefs.registerOnSharedPreferenceChangeListener(this)
@@ -45,7 +66,10 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
 
     override fun onDestroy() {
         super.onDestroy()
+        Log.d(TAG, "onDestroy")
+        destroyed = true
         isRunning = false
+        instanceRef = null
         if (::prefs.isInitialized) {
             prefs.unregisterOnSharedPreferenceChangeListener(this)
         }
@@ -54,17 +78,20 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (destroyed) return
         // Redraw overlays on configuration or orientation change
         updateOverlays()
     }
 
     private fun updateOverlays() {
+        if (destroyed || !::prefs.isInitialized) return
         removeOverlays()
         addOverlays()
     }
 
     private fun addOverlays() {
         if (overlaysAdded) return
+        if (!::prefs.isInitialized) return
         val wm = windowManager ?: return
 
         val leftEnabled = prefs.getBoolean("left_edge_enabled", true)
