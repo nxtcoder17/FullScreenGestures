@@ -10,7 +10,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -27,6 +26,30 @@ class GestureOverlayView(
 
     enum class Edge { LEFT, RIGHT, BOTTOM }
 
+    private companion object {
+        const val HOLD_TRIGGER_MS = 280L
+        const val SAFETY_SHRINK_MS = 800L
+        const val RETOUCH_DELAY_MS = 250L
+        const val HAPTIC_MS = 35L
+        const val THRESHOLD_ANIM_MS = 200L
+        const val ARROW_BOUNCE_MS = 320L
+        const val HOLD_ANIM_MS = 250L
+        const val MAX_STRETCH_DP = 70f
+        const val BULGE_BASE_HALF_HEIGHT_DP = 110f
+        const val BULGE_TENSION_SHRINK_DP = 25f
+        const val ARROW_SIZE_DP = 6f
+        const val ARROW_INSET_DP = 14f
+        const val ARROW_INSET_TENSION_DP = 3f
+        const val ARROW_MIN_INSET_DP = 4f
+        const val PILL_BASE_WIDTH_DP = 70f
+        const val PILL_GROW_WIDTH_DP = 30f
+        const val PILL_BASE_HEIGHT_DP = 3f
+        const val PILL_GROW_HEIGHT_DP = 1f
+        const val PILL_MAX_RISE_DP = 8f
+        const val PILL_BOTTOM_MARGIN_DP = 2f
+        const val GLOW_ALPHA_MAX = 80
+    }
+
     var windowLayoutParams: WindowManager.LayoutParams? = null
     var thicknessPx: Int = (15 * resources.displayMetrics.density).toInt()
     var gestureSensitivityDp: Int = 40
@@ -39,7 +62,7 @@ class GestureOverlayView(
     private var currentTouchX = 0f
     private var currentTouchY = 0f
     private var dragDistance = 0f
-    var isGestureActive = false
+    private var isGestureActive = false
     private var isThresholdCrossed = false
     private var isHoldTriggered = false
 
@@ -72,7 +95,7 @@ class GestureOverlayView(
     private fun releaseTouchGrab() {
         shrinkLayout(makeTouchable = false)
         holdHandler.removeCallbacks(makeTouchableRunnable)
-        holdHandler.postDelayed(makeTouchableRunnable, 250)
+        holdHandler.postDelayed(makeTouchableRunnable, RETOUCH_DELAY_MS)
     }
 
     private val holdRunnable = Runnable {
@@ -101,6 +124,10 @@ class GestureOverlayView(
         style = Paint.Style.FILL
     }
 
+    // Reused draw objects to avoid per-frame allocations.
+    private val path = Path()
+    private val glowRect = RectF()
+
     var activeColor = Color.parseColor("#B06650A4") // Theme purple
     private val inactiveColor = Color.parseColor("#601A1A1A") // Transparent dark
 
@@ -122,10 +149,10 @@ class GestureOverlayView(
         if (!hapticsEnabled || vibrator == null) return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE))
+                vibrator.vibrate(VibrationEffect.createOneShot(HAPTIC_MS, VibrationEffect.DEFAULT_AMPLITUDE))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(35)
+                vibrator.vibrate(HAPTIC_MS)
             }
         } catch (e: Exception) {
             // Safe catch
@@ -136,7 +163,7 @@ class GestureOverlayView(
         thresholdAnimator?.cancel()
         val target = if (crossed) 1f else 0f
         thresholdAnimator = ValueAnimator.ofFloat(thresholdTransitionProgress, target).apply {
-            duration = 200
+            duration = THRESHOLD_ANIM_MS
             interpolator = DecelerateInterpolator()
             addUpdateListener { animator ->
                 thresholdTransitionProgress = animator.animatedValue as Float
@@ -149,7 +176,7 @@ class GestureOverlayView(
     private fun triggerArrowBounce() {
         arrowBounceAnimator?.cancel()
         arrowBounceAnimator = ValueAnimator.ofFloat(1.0f, 1.4f, 0.9f, 1.0f).apply {
-            duration = 320
+            duration = ARROW_BOUNCE_MS
             interpolator = DecelerateInterpolator()
             addUpdateListener { animator ->
                 arrowBounceScale = animator.animatedValue as Float
@@ -163,7 +190,7 @@ class GestureOverlayView(
         holdAnimator?.cancel()
         val target = if (active) 1f else 0f
         holdAnimator = ValueAnimator.ofFloat(holdProgress, target).apply {
-            duration = 250
+            duration = HOLD_ANIM_MS
             interpolator = OvershootInterpolator(1.2f)
             addUpdateListener { animator ->
                 holdProgress = animator.animatedValue as Float
@@ -190,15 +217,6 @@ class GestureOverlayView(
                (startB + (fraction * (endB - startB)).toInt())
     }
 
-    fun updateThickness(thicknessDp: Int) {
-        thicknessPx = (thicknessDp * density).toInt()
-        if (!isGestureActive) {
-            shrinkLayout(makeTouchable = true)
-        }
-    }
-
-
-
     private fun expandLayout() {
         if (edge == Edge.BOTTOM) return // Never expand bottom overlay! Keep it thin.
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -214,10 +232,10 @@ class GestureOverlayView(
                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         try {
             wm.updateViewLayout(this, params)
-            
+
             // Safety timeout: shrink the layout if ACTION_UP or CANCEL is lost
             holdHandler.removeCallbacks(safetyShrinkRunnable)
-            holdHandler.postDelayed(safetyShrinkRunnable, 800) // 800ms limit
+            holdHandler.postDelayed(safetyShrinkRunnable, SAFETY_SHRINK_MS)
         } catch (e: Exception) {
             // Ignore
         }
@@ -226,7 +244,7 @@ class GestureOverlayView(
     private fun shrinkLayout(makeTouchable: Boolean = true) {
         // Cancel safety timeout since we are shrinking normally
         holdHandler.removeCallbacks(safetyShrinkRunnable)
-        
+
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val params = windowLayoutParams ?: return
         when (edge) {
@@ -240,9 +258,8 @@ class GestureOverlayView(
         var targetFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                           WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        val finalTouchable = makeTouchable
-        if (!finalTouchable) {
-            targetFlags = targetFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        if (!makeTouchable) {
+            targetFlags = targetFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
         params.flags = targetFlags
         try {
@@ -271,7 +288,7 @@ class GestureOverlayView(
                 holdProgress = 0f
 
                 if (edge == Edge.BOTTOM) {
-                    holdHandler.postDelayed(holdRunnable, 280)
+                    holdHandler.postDelayed(holdRunnable, HOLD_TRIGGER_MS)
                 }
 
                 expandLayout()
@@ -290,7 +307,7 @@ class GestureOverlayView(
                     Edge.LEFT -> {
                         dragDistance = rawX - startX
                         if (dragDistance < 0) dragDistance = 0f
-                        
+
                         if (dragDistance >= thresholdPx) {
                             if (!isThresholdCrossed) {
                                 isThresholdCrossed = true
@@ -360,7 +377,7 @@ class GestureOverlayView(
                 dragDistance = 0f
                 isThresholdCrossed = false
                 isHoldTriggered = false
-                
+
                 animateThresholdState(false)
                 animateHoldState(false)
 
@@ -388,18 +405,18 @@ class GestureOverlayView(
     }
 
     private fun drawLeftBulge(canvas: Canvas) {
-        val maxStretch = 70f * density
+        val maxStretch = MAX_STRETCH_DP * density
         val bulgeDepth = min(dragDistance * 0.4f, maxStretch)
         val currentY = currentTouchY
 
         // Interpolate background color based on threshold transition
         paint.color = interpolateColor(inactiveColor, activeColor, thresholdTransitionProgress)
 
-        val path = Path()
+        path.reset()
         // Height decreases as stretch tension increases, making the bulge pointier!
-        val baseHalfHeight = 110f
-        val currentHalfHeight = (baseHalfHeight - 25f * thresholdTransitionProgress) * density
-        
+        val baseHalfHeight = BULGE_BASE_HALF_HEIGHT_DP
+        val currentHalfHeight = (baseHalfHeight - BULGE_TENSION_SHRINK_DP * thresholdTransitionProgress) * density
+
         path.moveTo(0f, currentY - currentHalfHeight)
         path.cubicTo(
             0f, currentY - currentHalfHeight / 2f,
@@ -422,29 +439,29 @@ class GestureOverlayView(
 
         if (alpha > 0.1f) {
             // Apply bounce scale to arrow drawing
-            val arrowSize = 6f * density * arrowBounceScale
-            val arrowX = (bulgeDepth - (14f + 3f * thresholdTransitionProgress) * density).coerceAtLeast(4f * density)
-            val arrowPathInward = Path().apply {
-                moveTo(arrowX - arrowSize, currentY - arrowSize)
-                lineTo(arrowX, currentY)
-                lineTo(arrowX - arrowSize, currentY + arrowSize)
-            }
-            canvas.drawPath(arrowPathInward, arrowPaint)
+            val arrowSize = ARROW_SIZE_DP * density * arrowBounceScale
+            val arrowX = (bulgeDepth - (ARROW_INSET_DP + ARROW_INSET_TENSION_DP * thresholdTransitionProgress) * density)
+                .coerceAtLeast(ARROW_MIN_INSET_DP * density)
+            path.reset()
+            path.moveTo(arrowX - arrowSize, currentY - arrowSize)
+            path.lineTo(arrowX, currentY)
+            path.lineTo(arrowX - arrowSize, currentY + arrowSize)
+            canvas.drawPath(path, arrowPaint)
         }
     }
 
     private fun drawRightBulge(canvas: Canvas) {
         val screenWidth = width.toFloat()
-        val maxStretch = 70f * density
+        val maxStretch = MAX_STRETCH_DP * density
         val bulgeDepth = min(dragDistance * 0.4f, maxStretch)
         val currentY = currentTouchY
 
         paint.color = interpolateColor(inactiveColor, activeColor, thresholdTransitionProgress)
 
-        val path = Path()
-        val baseHalfHeight = 110f
-        val currentHalfHeight = (baseHalfHeight - 25f * thresholdTransitionProgress) * density
-        
+        path.reset()
+        val baseHalfHeight = BULGE_BASE_HALF_HEIGHT_DP
+        val currentHalfHeight = (baseHalfHeight - BULGE_TENSION_SHRINK_DP * thresholdTransitionProgress) * density
+
         path.moveTo(screenWidth, currentY - currentHalfHeight)
         path.cubicTo(
             screenWidth, currentY - currentHalfHeight / 2f,
@@ -466,14 +483,14 @@ class GestureOverlayView(
         arrowPaint.alpha = (alpha * 255).toInt()
 
         if (alpha > 0.1f) {
-            val arrowSize = 6f * density * arrowBounceScale
-            val arrowX = (screenWidth - bulgeDepth + (14f + 3f * thresholdTransitionProgress) * density).coerceAtMost(screenWidth - 4f * density)
-            val arrowPathInward = Path().apply {
-                moveTo(arrowX + arrowSize, currentY - arrowSize)
-                lineTo(arrowX, currentY)
-                lineTo(arrowX + arrowSize, currentY + arrowSize)
-            }
-            canvas.drawPath(arrowPathInward, arrowPaint)
+            val arrowSize = ARROW_SIZE_DP * density * arrowBounceScale
+            val arrowX = (screenWidth - bulgeDepth + (ARROW_INSET_DP + ARROW_INSET_TENSION_DP * thresholdTransitionProgress) * density)
+                .coerceAtMost(screenWidth - ARROW_MIN_INSET_DP * density)
+            path.reset()
+            path.moveTo(arrowX + arrowSize, currentY - arrowSize)
+            path.lineTo(arrowX, currentY)
+            path.lineTo(arrowX + arrowSize, currentY + arrowSize)
+            canvas.drawPath(path, arrowPaint)
         }
     }
 
@@ -482,33 +499,33 @@ class GestureOverlayView(
         val progress = (dragDistance / thresholdPx).coerceIn(0f, 1f)
 
         // Pill width starts at 70dp, expands to 100dp as you drag
-        val baseWidth = 70f * density
-        val currentWidth = baseWidth + (progress * 30f * density)
+        val baseWidth = PILL_BASE_WIDTH_DP * density
+        val currentWidth = baseWidth + (progress * PILL_GROW_WIDTH_DP * density)
 
         // Pill height starts at 3dp, grows to 4dp
-        val pillHeight = (3f + progress * 1f) * density
+        val pillHeight = (PILL_BASE_HEIGHT_DP + progress * PILL_GROW_HEIGHT_DP) * density
 
         val centerX = width / 2f
         val left = centerX - currentWidth / 2f
         val right = centerX + currentWidth / 2f
 
         // Rises up from the bottom of the 15dp overlay
-        val maxRise = 8f * density
-        val bottomY = height.toFloat() - 2f * density
+        val maxRise = PILL_MAX_RISE_DP * density
+        val bottomY = height.toFloat() - PILL_BOTTOM_MARGIN_DP * density
         val top = bottomY - pillHeight - (progress * maxRise)
         val bottom = bottomY - (progress * maxRise)
 
         // Gradient color based on selected active color
         paint.color = interpolateColor(inactiveColor, activeColor, progress)
 
-        val rect = RectF(left, top, right, bottom)
-        canvas.drawRoundRect(rect, pillHeight / 2f, pillHeight / 2f, paint)
+        glowRect.set(left, top, right, bottom)
+        canvas.drawRoundRect(glowRect, pillHeight / 2f, pillHeight / 2f, paint)
 
         // Draw soft breathing glow once swiped past 50% threshold
         if (progress > 0.5f) {
             glowPaint.color = activeColor
-            glowPaint.alpha = ((progress - 0.5f) * 2f * 80).toInt() // Max alpha 80
-            val glowRect = RectF(left - 6f * density, top - 3f * density, right + 6f * density, bottom + 3f * density)
+            glowPaint.alpha = ((progress - 0.5f) * 2f * GLOW_ALPHA_MAX).toInt() // Max alpha 80
+            glowRect.set(left - 6f * density, top - 3f * density, right + 6f * density, bottom + 3f * density)
             canvas.drawRoundRect(glowRect, (pillHeight + 6f * density) / 2f, (pillHeight + 6f * density) / 2f, glowPaint)
         }
     }

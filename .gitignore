@@ -16,3 +16,5 @@ local.properties
 .idea
 .nixy
 nixy.yml
+.secrets/
+.secrets/

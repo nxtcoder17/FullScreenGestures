@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        isServiceRunning.value = GestureAccessibilityService.isRunning
+        isServiceRunning.value = GestureAccessibilityService.isRunning(this)
         hasSecureSettingsPermission.value =
             GestureModeControl.canWriteSecureSettings(this)
     }
@@ -207,6 +207,7 @@ fun FullScreenGesturesApp(
                 leftEnabled = leftEnabled,
                 rightEnabled = rightEnabled,
                 bottomEnabled = bottomEnabled,
+                sideEdgeHeight = sideEdgeHeight,
                 cardBackground = cardBackground,
                 textPrimary = textPrimary,
                 textSecondary = textSecondary,
@@ -462,6 +463,7 @@ fun PreviewSection(
     leftEnabled: Boolean,
     rightEnabled: Boolean,
     bottomEnabled: Boolean,
+    sideEdgeHeight: Int,
     cardBackground: Color,
     textPrimary: Color,
     textSecondary: Color,
@@ -548,9 +550,9 @@ fun PreviewSection(
                     if (leftEnabled) {
                         Box(
                             modifier = Modifier
-                                .fillMaxHeight()
+                                .fillMaxHeight(sideEdgeHeight / 100f)
                                 .width((leftThickness * 0.75f).dp) // Scale down for preview display
-                                .align(Alignment.CenterStart)
+                                .align(Alignment.TopStart)
                                 .background(gestureColor.copy(alpha = 0.4f))
                         )
                     }
@@ -559,9 +561,9 @@ fun PreviewSection(
                     if (rightEnabled) {
                         Box(
                             modifier = Modifier
-                                .fillMaxHeight()
+                                .fillMaxHeight(sideEdgeHeight / 100f)
                                 .width((rightThickness * 0.75f).dp)
-                                .align(Alignment.CenterEnd)
+                                .align(Alignment.TopEnd)
                                 .background(gestureColor.copy(alpha = 0.4f))
                         )
                     }

@@ -2,6 +2,7 @@ package me.nxtcoder17.fsg.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.PixelFormat
@@ -17,11 +18,27 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
 
     companion object {
         private const val TAG = "GestureAccessibilityService"
+        private const val PREFS_NAME = "fsg_settings"
+        private const val KEY_SERVICE_RUNNING = "service_running"
+        private const val OVERLAY_REBUILD_DEBOUNCE_MS = 120L
 
-        var isRunning = false
-            private set
+        private val PREF_KEYS = setOf(
+            "left_edge_enabled", "right_edge_enabled", "bottom_edge_enabled",
+            "left_edge_thickness", "right_edge_thickness", "bottom_edge_thickness",
+            "gesture_sensitivity", "haptics_enabled", "visual_feedback_enabled",
+            "gesture_color", "side_edge_height"
+        )
 
         private var instanceRef: WeakReference<GestureAccessibilityService>? = null
+
+        /**
+         * True while the service is connected. Persisted to SharedPreferences because the
+         * service runs in its own process (`:gesture`), so the UI process cannot read a
+         * static field. Read via [isRunning] from any process.
+         */
+        fun isRunning(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SERVICE_RUNNING, false)
 
         /** Turns the service off using the platform API instead of editing secure settings. */
         fun requestDisable(): Boolean {
@@ -29,30 +46,30 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
             return try {
                 service.disableSelf()
                 true
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "disableSelf() failed", e)
                 false
             }
         }
     }
 
     private var windowManager: WindowManager? = null
-    private var leftOverlay: GestureOverlayView? = null
-    private var rightOverlay: GestureOverlayView? = null
-    private var bottomOverlay: GestureOverlayView? = null
+    private val overlays = mutableMapOf<GestureOverlayView.Edge, GestureOverlayView>()
 
     private lateinit var prefs: SharedPreferences
-    private var overlaysAdded = false
     private var destroyed = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val rebuildRunnable = Runnable { updateOverlays() }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.d(TAG, "onServiceConnected")
-        isRunning = true
         destroyed = false
         instanceRef = WeakReference(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        prefs = getSharedPreferences("fsg_settings", Context.MODE_PRIVATE)
+        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.registerOnSharedPreferenceChangeListener(this)
+        setRunningFlag(true)
         updateOverlays()
     }
 
@@ -68,12 +85,19 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
         super.onDestroy()
         Log.d(TAG, "onDestroy")
         destroyed = true
-        isRunning = false
         instanceRef = null
+        setRunningFlag(false)
         if (::prefs.isInitialized) {
             prefs.unregisterOnSharedPreferenceChangeListener(this)
         }
+        mainHandler.removeCallbacks(rebuildRunnable)
         removeOverlays()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        Log.d(TAG, "onTaskRemoved; re-asserting overlays")
+        if (!destroyed) updateOverlays()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -83,6 +107,13 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
         updateOverlays()
     }
 
+    private fun setRunningFlag(running: Boolean) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SERVICE_RUNNING, running)
+            .apply()
+    }
+
     private fun updateOverlays() {
         if (destroyed || !::prefs.isInitialized) return
         removeOverlays()
@@ -90,161 +121,88 @@ class GestureAccessibilityService : AccessibilityService(), SharedPreferences.On
     }
 
     private fun addOverlays() {
-        if (overlaysAdded) return
         if (!::prefs.isInitialized) return
         val wm = windowManager ?: return
 
-        val leftEnabled = prefs.getBoolean("left_edge_enabled", true)
-        val rightEnabled = prefs.getBoolean("right_edge_enabled", true)
-        val bottomEnabled = prefs.getBoolean("bottom_edge_enabled", true)
-
-        val leftThickness = prefs.getInt("left_edge_thickness", 15)
-        val rightThickness = prefs.getInt("right_edge_thickness", 15)
-        val bottomThickness = prefs.getInt("bottom_edge_thickness", 15)
-
+        val density = resources.displayMetrics.density
         val sensitivity = prefs.getInt("gesture_sensitivity", 40)
         val haptics = prefs.getBoolean("haptics_enabled", true)
         val visualFeedback = prefs.getBoolean("visual_feedback_enabled", true)
-
-        val density = resources.displayMetrics.density
-
-        val defaultColor = android.graphics.Color.parseColor("#B06650A4")
-        val gestureColor = prefs.getInt("gesture_color", defaultColor)
-
+        val gestureColor = prefs.getInt("gesture_color", android.graphics.Color.parseColor("#B06650A4"))
         val edgeHeightPercent = prefs.getInt("side_edge_height", 70)
         val edgeHeight = (resources.displayMetrics.heightPixels * (edgeHeightPercent / 100f)).toInt()
 
-        if (leftEnabled) {
-            val view = GestureOverlayView(this, GestureOverlayView.Edge.LEFT) { action ->
-                performGlobalAction(action)
-            }
-            view.gestureSensitivityDp = sensitivity
-            view.hapticsEnabled = haptics
-            view.visualFeedbackEnabled = visualFeedback
-            view.thicknessPx = (leftThickness * density).toInt()
-            view.activeColor = gestureColor
+        val edges = listOf(
+            Triple(GestureOverlayView.Edge.LEFT, "left_edge_enabled", "left_edge_thickness"),
+            Triple(GestureOverlayView.Edge.RIGHT, "right_edge_enabled", "right_edge_thickness"),
+            Triple(GestureOverlayView.Edge.BOTTOM, "bottom_edge_enabled", "bottom_edge_thickness")
+        )
 
-            val params = WindowManager.LayoutParams().apply {
-                type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                format = PixelFormat.TRANSLUCENT
-                flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                gravity = Gravity.LEFT or Gravity.TOP
-                width = view.thicknessPx
-                height = edgeHeight
-                x = 0
-                y = 0
-            }
-            view.windowLayoutParams = params
-            try {
-                wm.addView(view, params)
-                leftOverlay = view
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+        for ((edge, enabledKey, thicknessKey) in edges) {
+            if (!prefs.getBoolean(enabledKey, true)) continue
+            val thickness = prefs.getInt(thicknessKey, 15)
+            addOverlay(wm, edge, thickness, sensitivity, haptics, visualFeedback, gestureColor, edgeHeight, density)
         }
+    }
 
-        if (rightEnabled) {
-            val view = GestureOverlayView(this, GestureOverlayView.Edge.RIGHT) { action ->
-                performGlobalAction(action)
-            }
-            view.gestureSensitivityDp = sensitivity
-            view.hapticsEnabled = haptics
-            view.visualFeedbackEnabled = visualFeedback
-            view.thicknessPx = (rightThickness * density).toInt()
-            view.activeColor = gestureColor
+    private fun addOverlay(
+        wm: WindowManager,
+        edge: GestureOverlayView.Edge,
+        thicknessDp: Int,
+        sensitivity: Int,
+        haptics: Boolean,
+        visualFeedback: Boolean,
+        gestureColor: Int,
+        edgeHeight: Int,
+        density: Float
+    ) {
+        val view = GestureOverlayView(this, edge) { action -> performGlobalAction(action) }
+        view.gestureSensitivityDp = sensitivity
+        view.hapticsEnabled = haptics
+        view.visualFeedbackEnabled = visualFeedback
+        view.thicknessPx = (thicknessDp * density).toInt()
+        view.activeColor = gestureColor
 
-            val params = WindowManager.LayoutParams().apply {
-                type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                format = PixelFormat.TRANSLUCENT
-                flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                gravity = Gravity.RIGHT or Gravity.TOP
-                width = view.thicknessPx
-                height = edgeHeight
-                x = 0
-                y = 0
+        val params = WindowManager.LayoutParams().apply {
+            type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            format = PixelFormat.TRANSLUCENT
+            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            gravity = when (edge) {
+                GestureOverlayView.Edge.LEFT -> Gravity.LEFT or Gravity.TOP
+                GestureOverlayView.Edge.RIGHT -> Gravity.RIGHT or Gravity.TOP
+                GestureOverlayView.Edge.BOTTOM -> Gravity.BOTTOM or Gravity.LEFT
             }
-            view.windowLayoutParams = params
-            try {
-                wm.addView(view, params)
-                rightOverlay = view
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            width = if (edge == GestureOverlayView.Edge.BOTTOM) WindowManager.LayoutParams.MATCH_PARENT else view.thicknessPx
+            height = if (edge == GestureOverlayView.Edge.BOTTOM) view.thicknessPx else edgeHeight
+            x = 0
+            y = 0
         }
-
-        if (bottomEnabled) {
-            val view = GestureOverlayView(this, GestureOverlayView.Edge.BOTTOM) { action ->
-                performGlobalAction(action)
-            }
-            view.gestureSensitivityDp = sensitivity
-            view.hapticsEnabled = haptics
-            view.visualFeedbackEnabled = visualFeedback
-            view.thicknessPx = (bottomThickness * density).toInt()
-            view.activeColor = gestureColor
-
-            val params = WindowManager.LayoutParams().apply {
-                type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                format = PixelFormat.TRANSLUCENT
-                flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                gravity = Gravity.BOTTOM or Gravity.LEFT
-                width = WindowManager.LayoutParams.MATCH_PARENT
-                height = view.thicknessPx
-                x = 0
-                y = 0
-            }
-            view.windowLayoutParams = params
-            try {
-                wm.addView(view, params)
-                bottomOverlay = view
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+        view.windowLayoutParams = params
+        try {
+            wm.addView(view, params)
+            overlays[edge] = view
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add $edge overlay", e)
         }
-        overlaysAdded = true
     }
 
     private fun removeOverlays() {
-        if (!overlaysAdded) return
         val wm = windowManager ?: return
-        
-        leftOverlay?.let {
+        for ((edge, view) in overlays) {
             try {
-                wm.removeView(it)
+                wm.removeView(view)
             } catch (e: Exception) {
-                // Ignore removal issues
+                Log.w(TAG, "Failed to remove $edge overlay", e)
             }
-            leftOverlay = null
         }
-        
-        rightOverlay?.let {
-            try {
-                wm.removeView(it)
-            } catch (e: Exception) {
-                // Ignore removal issues
-            }
-            rightOverlay = null
-        }
-        bottomOverlay?.let {
-            try {
-                wm.removeView(it)
-            } catch (e: Exception) {
-                // Ignore removal issues
-            }
-            bottomOverlay = null
-        }
-        overlaysAdded = false
+        overlays.clear()
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
-        Handler(Looper.getMainLooper()).post {
-            updateOverlays()
-        }
+        if (key != null && key !in PREF_KEYS) return
+        mainHandler.removeCallbacks(rebuildRunnable)
+        mainHandler.postDelayed(rebuildRunnable, OVERLAY_REBUILD_DEBOUNCE_MS)
     }
-
 }

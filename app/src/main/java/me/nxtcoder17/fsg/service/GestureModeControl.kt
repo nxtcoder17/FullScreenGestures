@@ -28,7 +28,12 @@ object GestureModeControl {
     private const val REBIND_DELAY_MS = 400L
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val operationLock = Any()
     private var operationId = 0
+
+    private fun nextOperationId(): Int = synchronized(operationLock) { ++operationId }
+
+    private fun currentOperationId(): Int = synchronized(operationLock) { operationId }
 
     fun componentName(context: Context): ComponentName =
         ComponentName(context, GestureAccessibilityService::class.java)
@@ -52,8 +57,9 @@ object GestureModeControl {
                     0
                 ) == 1
                 // isRunning covers the short window where the platform has not persisted
-                // ACCESSIBILITY_ENABLED yet.
-                accessibilityEnabled || GestureAccessibilityService.isRunning
+                // ACCESSIBILITY_ENABLED yet. It is persisted in prefs so it works across
+                // the service's separate process.
+                accessibilityEnabled || GestureAccessibilityService.isRunning(context)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Could not read accessibility state", e)
@@ -73,7 +79,7 @@ object GestureModeControl {
         }
 
         val appContext = context.applicationContext
-        operationId++
+        nextOperationId()
         return if (enabled) enable(appContext) else disable(appContext)
     }
 
@@ -104,9 +110,9 @@ object GestureModeControl {
             // Remove it briefly, then add it back so the system rebinds it.
             Log.d(TAG, "Service listed but not active; forcing a rebind")
             writeServices(context, services.filterNot { ComponentName.unflattenFromString(it) == component })
-            val rebindOperation = operationId
+            val rebindOperation = currentOperationId()
             mainHandler.postDelayed({
-                if (rebindOperation != operationId) return@postDelayed
+                if (rebindOperation != currentOperationId()) return@postDelayed
                 val current = enabledServices(context)
                 writeServices(
                     context,

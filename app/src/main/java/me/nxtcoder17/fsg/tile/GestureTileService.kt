@@ -37,12 +37,7 @@ class GestureTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        try {
-            toggle()
-        } catch (e: Exception) {
-            Log.e(TAG, "Tile toggle failed", e)
-            Toast.makeText(this, R.string.quick_tile_write_failed, Toast.LENGTH_SHORT).show()
-        }
+        toggle()
     }
 
     private fun toggle() {
@@ -97,5 +92,10 @@ class GestureTileService : TileService() {
             }
         }
         tile.updateTile()
+    }
+
+    override fun onTileRemoved() {
+        super.onTileRemoved()
+        Log.d(TAG, "onTileRemoved")
     }
 }

@@ -33,8 +33,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Runs in its own process so clearing the app from recents (which kills the
+             main process) does not tear down the gesture overlays. -->
         <service
             android:name=".service.GestureAccessibilityService"
+            android:process=":gesture"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true">
             <intent-filter>
